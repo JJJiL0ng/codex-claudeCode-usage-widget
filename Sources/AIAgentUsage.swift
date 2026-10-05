@@ -521,8 +521,11 @@ enum KickoffRunner {
         return directory
     }
 
-    static func needsKickoff(_ window: UsageWindow, now: Date = Date()) -> Bool {
+    static func needsKickoff(_ window: UsageWindow, agent: Agent, now: Date = Date()) -> Bool {
         if let reset = window.resetsAt, reset <= now { return true }
+        // Claude reports `resets_at` only while a window is running, and a haiku ping rounds to 0%, so a
+        // future reset means the window is already active. Codex always reports a (rolling) reset time.
+        if agent == .claude, window.resetsAt != nil { return false }
         return window.usedPercent == 0
     }
 }
@@ -829,13 +832,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let now = Date()
         let lastAttempt = defaults.object(forKey: section.attemptKey) as? Date
         let suppressedUntil = defaults.object(forKey: section.untilKey) as? Date
-        if let window = section.snapshot?.primary, !KickoffRunner.needsKickoff(window, now: now) {
+        if let window = section.snapshot?.primary, !KickoffRunner.needsKickoff(window, agent: section.agent, now: now) {
             section.kickoffFailures = 0
         }
         guard
             kickoffEnabled(section.agent),
             let window = section.snapshot?.primary,
-            KickoffRunner.needsKickoff(window, now: now),
+            KickoffRunner.needsKickoff(window, agent: section.agent, now: now),
             lastAttempt.map({ now.timeIntervalSince($0) >= 110 }) ?? true,
             suppressedUntil.map({ now >= $0 }) ?? true
         else { done(); return }
@@ -1112,10 +1115,13 @@ private func selfTest() -> Bool {
             && $0.secondary?.resetsAt == nil
     } ?? false
     let now = Date(timeIntervalSince1970: 1_790_968_000)
-    let kickoffOK = !KickoffRunner.needsKickoff(claude!.primary, now: now)
-        && KickoffRunner.needsKickoff(claude!.primary, now: now.addingTimeInterval(600))
-        && KickoffRunner.needsKickoff(UsageWindow(usedPercent: 0, durationMinutes: 300, resetsAt: nil), now: now)
-        && !KickoffRunner.needsKickoff(UsageWindow(usedPercent: 30, durationMinutes: 300, resetsAt: nil), now: now)
+    let pinged = UsageWindow(usedPercent: 0, durationMinutes: 300, resetsAt: now.addingTimeInterval(900))
+    let kickoffOK = !KickoffRunner.needsKickoff(claude!.primary, agent: .claude, now: now)
+        && KickoffRunner.needsKickoff(claude!.primary, agent: .claude, now: now.addingTimeInterval(600))
+        && !KickoffRunner.needsKickoff(pinged, agent: .claude, now: now)
+        && KickoffRunner.needsKickoff(pinged, agent: .codex, now: now)
+        && KickoffRunner.needsKickoff(UsageWindow(usedPercent: 0, durationMinutes: 300, resetsAt: nil), agent: .claude, now: now)
+        && !KickoffRunner.needsKickoff(UsageWindow(usedPercent: 30, durationMinutes: 300, resetsAt: nil), agent: .claude, now: now)
     let pmsetOK = PowerManager.pmsetFormatter.string(from: now).range(of: #"^\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$"#, options: .regularExpression) != nil
     let image = AppDelegate.statusImage([(nil, "98%"), (nil, "91%")])
     return remainingPercent(window) == 91 && hasLogos && claudeOK && kickoffOK && pmsetOK && image.isTemplate && image.size.width > 0
