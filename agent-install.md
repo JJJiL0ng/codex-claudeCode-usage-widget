@@ -103,7 +103,7 @@ open "/Applications/AI Agent Usage.app"
 | `enabled.codex` | bool | `true` | Codex 추적 |
 | `autoKickoff` | bool | `true` | 5시간 창이 초기화되면 곧바로 작은 요청을 보내 다음 창을 즉시 시작 |
 | `claudeKickoffModel` | string | `haiku` | Claude 자동 시작 요청에 쓸 모델 |
-| `codexKickoffModel` | string | `gpt-6-luna` | Codex 자동 시작 요청에 쓸 모델 |
+| `codexKickoffModel` | string | (없음: Codex 기본 모델) | Codex 자동 시작 요청에 쓸 모델 |
 | `refreshSeconds` | int | `900` | 갱신 주기(초). Claude 사용량 엔드포인트는 자주 조회하면 HTTP 429를 반환하므로 **900 이상**을 유지하세요. |
 
 예시로, Claude만 쓰는 사용자라면 이렇게 설정합니다.
@@ -128,7 +128,7 @@ ChatGPT 계정은 일부 모델만 허용합니다. 먼저 이 계정에서 쓸 
   '{"method":"model/list","id":1,"params":{}}'; sleep 6) | "$CODEX" app-server 2>/dev/null
 ```
 
-숨김 처리되지 않은 모델 중 가장 저렴한 것을 고르세요. 보통 "빠름" 또는 "저렴함"으로 설명된 모델입니다. 고른 모델을 `codexKickoffModel`에 넣고 테스트합니다.
+기본값(설정 없음)이면 Codex가 이 계정의 기본 모델을 씁니다. 목록에 더 저렴한 모델이 있으면 숨김 처리되지 않은 것 중 하나를 골라 `codexKickoffModel`에 넣고 테스트합니다.
 
 ```sh
 "/Applications/AI Agent Usage.app/Contents/MacOS/AIAgentUsage" --kickoff codex

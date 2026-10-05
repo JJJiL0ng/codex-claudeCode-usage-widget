@@ -29,7 +29,7 @@
 | 기능 | 설명 |
 |---|---|
 | **사용량 한눈에 보기** | Claude Code와 Codex의 남은 사용량을 메뉴 막대 아이콘 하나로 보여줍니다. 둘 다, 하나만, 혹은 아무것도 추적하지 않도록 고를 수 있습니다. |
-| **자동 시작** <sup>선택</sup> | 5시간 창이 초기화되는 순간, 저렴한 모델로 아주 작은 요청을 하나 보냅니다. 기본값은 Claude `haiku`, Codex `gpt-6-luna`입니다. 첫 실제 요청을 기다리지 않고 다음 창의 시간이 곧바로 흐르기 시작합니다. |
+| **자동 시작** <sup>선택</sup> | 5시간 창이 초기화되는 순간, 저렴한 모델로 아주 작은 요청을 하나 보냅니다. 기본값은 Claude `haiku`, Codex는 계정 기본 모델입니다(ChatGPT 계정은 허용 모델이 제한되므로 `-m`을 넘기지 않습니다). 첫 실제 요청을 기다리지 않고 다음 창의 시간이 곧바로 흐르기 시작합니다. |
 | **초기화 시각에 깨우기** <sup>선택</sup> | `pmset`으로 Mac을 깨워 자동 시작 요청을 보낸 뒤, 그동안 아무도 건드리지 않았다면 다시 잠자기로 돌려놓습니다. |
 | **세부 설정** | 갱신 주기를 조절할 수 있고, 로그인할 때 자동으로 실행되게 할 수 있습니다. |
 | **한국어 UI** | 메뉴는 한국어로 표시됩니다. |
@@ -74,7 +74,7 @@ open "/Applications/AI Agent Usage.app"
 | | 사용량 조회 | 자동 시작 요청 |
 |---|---|---|
 | **Claude Code** | Claude Code가 로그인 키체인(`Claude Code-credentials`)에 저장해 둔 OAuth 토큰으로 `GET https://api.anthropic.com/api/oauth/usage` 호출 | `claude -p … --model haiku` <br><sub>도구, 설정, MCP 서버, 세션 저장을 모두 끈 상태로 실행</sub> |
-| **Codex** | `codex app-server` JSON-RPC의 `account/rateLimits/read` | `codex exec --ephemeral -m gpt-6-luna -c model_reasoning_effort="low"` |
+| **Codex** | `codex app-server` JSON-RPC의 `account/rateLimits/read` | `codex exec --ephemeral -c model_reasoning_effort="low"` |
 
 > [!IMPORTANT]
 > 토큰은 그 토큰을 발급한 제공사에 보내는 요청에만 쓰입니다. 앱은 토큰을 따로 저장하거나, 다른 곳으로 보내거나, 로그에 남기지 않습니다.

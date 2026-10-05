@@ -448,31 +448,35 @@ func cliEnvironment(executablePath path: String) -> [String: String] {
 enum KickoffRunner {
     private static let prompt = "Reply with OK only."
 
-    static func model(for agent: Agent) -> String {
+    /// Codex has no default: ChatGPT accounts only allow some models, so Codex picks one for the account.
+    static func model(for agent: Agent) -> String? {
         switch agent {
         case .claude: return UserDefaults.standard.string(forKey: "claudeKickoffModel") ?? "haiku"
-        case .codex: return UserDefaults.standard.string(forKey: "codexKickoffModel") ?? "gpt-6-luna"
+        case .codex: return UserDefaults.standard.string(forKey: "codexKickoffModel").flatMap { $0.isEmpty ? nil : $0 }
         }
     }
 
+    static func modelName(for agent: Agent) -> String { model(for: agent) ?? "기본 모델" }
+
     static func ping(_ agent: Agent) -> Result<Void, Error> {
         let path: String?
-        let arguments: [String]
+        var arguments: [String]
         switch agent {
         case .claude:
             path = findExecutable("claude", preferred: [
                 FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/local/claude").path
             ])
             arguments = [
-                "-p", prompt, "--model", model(for: agent), "--tools", "",
+                "-p", prompt, "--model", modelName(for: agent), "--tools", "",
                 "--no-session-persistence", "--setting-sources", "", "--strict-mcp-config"
             ]
         case .codex:
             path = CodexUsageFetcher.findCodex()
             arguments = [
                 "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "-s", "read-only",
-                "-m", model(for: agent), "-c", "model_reasoning_effort=\"low\"", prompt
+                "-c", "model_reasoning_effort=\"low\"", prompt
             ]
+            if let model = model(for: agent) { arguments.insert(contentsOf: ["-m", model], at: arguments.count - 1) }
         }
 
         guard let path else {
@@ -498,7 +502,7 @@ enum KickoffRunner {
         let formatter = ISO8601DateFormatter()
         formatter.timeZone = .current
         let tail = output.split(separator: "\n", omittingEmptySubsequences: false).suffix(30).joined(separator: "\n")
-        let entry = "[\(formatter.string(from: Date()))] \(agent.name) model=\(model(for: agent)) exit=\(status.map(String.init) ?? "-") bin=\(path)\n\(tail)\n\n"
+        let entry = "[\(formatter.string(from: Date()))] \(agent.name) model=\(model(for: agent) ?? "default") exit=\(status.map(String.init) ?? "-") bin=\(path)\n\(tail)\n\n"
 
         let fileManager = FileManager.default
         try? fileManager.createDirectory(at: logURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -844,7 +848,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         else { done(); return }
 
         defaults.set(now, forKey: section.attemptKey)
-        section.kickoffItem.title = "자동 시작: 핑 보내는 중… (\(KickoffRunner.model(for: section.agent)))"
+        section.kickoffItem.title = "자동 시작: 핑 보내는 중… (\(KickoffRunner.modelName(for: section.agent)))"
         section.kickoffItem.isHidden = false
 
         DispatchQueue.global(qos: .utility).async {
@@ -1159,7 +1163,7 @@ if let index = CommandLine.arguments.firstIndex(of: "--kickoff"), CommandLine.ar
     }
     switch KickoffRunner.ping(agent) {
     case .success:
-        print("\(agent.name) kickoff ok (\(KickoffRunner.model(for: agent)))")
+        print("\(agent.name) kickoff ok (\(KickoffRunner.modelName(for: agent)))")
         exit(0)
     case .failure(let error):
         fputs("\(agent.name) kickoff failed: \(error.localizedDescription)\n", stderr)
