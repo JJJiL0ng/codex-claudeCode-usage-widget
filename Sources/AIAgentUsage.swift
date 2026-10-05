@@ -639,6 +639,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let loginItem = NSMenuItem(title: "로그인 시 실행", action: #selector(toggleLogin), keyEquivalent: "")
     private let loginErrorItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var timer: DispatchSourceTimer?
+    private var screensAsleep = false
+
+    /// Nobody is looking at the menu bar, so usage requests are skipped and only kickoffs run.
+    private var screenOff: Bool { screensAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 
     private var refreshSeconds: Int {
         let saved = defaults.integer(forKey: "refreshSeconds")
@@ -688,6 +692,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             name: NSWorkspace.didWakeNotification,
             object: nil
         )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(screensDidSleep),
+            name: NSWorkspace.screensDidSleepNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(screensDidWake),
+            name: NSWorkspace.screensDidWakeNotification,
+            object: nil
+        )
+    }
+
+    @objc private func screensDidSleep() { screensAsleep = true }
+
+    @objc private func screensDidWake() {
+        screensAsleep = false
+        refreshAll(attempts: 3)
     }
 
     private func configureMenu() {
@@ -787,7 +810,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         section.waiters.append(completion)
         guard !section.refreshing else { return }
         section.refreshing = true
-        fetch(section, attemptsLeft: attempts)
+        // With the screen off, decide from the last known reset time instead of asking for usage.
+        // The first load still fetches, since there is nothing to decide from yet.
+        if screenOff, section.snapshot != nil {
+            kickoffIfNeeded(section) { self.finishRefresh(section) }
+        } else {
+            fetch(section, attemptsLeft: attempts)
+        }
     }
 
     private func fetch(_ section: AgentSection, attemptsLeft: Int) {
@@ -853,19 +882,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         section.kickoffItem.title = "자동 시작: 핑 보내는 중… (\(KickoffRunner.modelName(for: section.agent)))"
         section.kickoffItem.isHidden = false
 
+        let fetchAfter = !screenOff
         DispatchQueue.global(qos: .utility).async {
             let ping = KickoffRunner.ping(section.agent)
-            let after: Result<UsageSnapshot, Error>? = (try? ping.get()).map { section.agent.fetchSync() }
+            let after: Result<UsageSnapshot, Error>? = fetchAfter ? (try? ping.get()).map { section.agent.fetchSync() } : nil
 
             DispatchQueue.main.async {
                 switch ping {
                 case .success:
+                    section.kickoffFailures = 0
+                    section.kickoffItem.title = "자동 시작: \(Self.timeFormatter.string(from: now)) 핑 완료"
+                    guard fetchAfter else {
+                        // The window started during the ping, so it resets no earlier than this.
+                        self.assumeFreshWindow(section, startedBy: Date())
+                        break
+                    }
                     let reset = (try? after?.get())?.primary.resetsAt
                     let until = reset.flatMap { $0 > now ? $0 : nil }
                         ?? now.addingTimeInterval(TimeInterval(window.durationMinutes * 60 - 900))
                     self.defaults.set(until, forKey: section.untilKey)
-                    section.kickoffFailures = 0
-                    section.kickoffItem.title = "자동 시작: \(Self.timeFormatter.string(from: now)) 핑 완료"
                     if let after { self.apply(after, to: section) }
                 case .failure(let error):
                     section.kickoffFailures += 1
@@ -876,6 +911,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 done()
             }
         }
+    }
+
+    /// Records the window a kickoff just started without asking for usage, so the next reset still gets a ping.
+    private func assumeFreshWindow(_ section: AgentSection, startedBy start: Date) {
+        guard let snapshot = section.snapshot else { return }
+        let reset = start.addingTimeInterval(TimeInterval(snapshot.primary.durationMinutes * 60))
+        defaults.set(reset, forKey: section.untilKey)
+        section.snapshot = UsageSnapshot(
+            primary: UsageWindow(usedPercent: 0, durationMinutes: snapshot.primary.durationMinutes, resetsAt: reset),
+            secondary: snapshot.secondary,
+            plan: snapshot.plan
+        )
+        scheduleReset(section, at: reset)
     }
 
     private func render(_ section: AgentSection) {
