@@ -841,6 +841,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard
             kickoffEnabled(section.agent),
+            // Regular refreshes would otherwise keep retrying a kickoff that fails every time.
+            section.kickoffFailures < 3,
             let window = section.snapshot?.primary,
             KickoffRunner.needsKickoff(window, agent: section.agent, now: now),
             lastAttempt.map({ now.timeIntervalSince($0) >= 110 }) ?? true,
