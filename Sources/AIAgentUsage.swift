@@ -646,9 +646,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Nobody is looking at the menu bar, so usage requests are skipped and only kickoffs run.
     private var screenOff: Bool { screensAsleep || CGDisplayIsAsleep(CGMainDisplayID()) != 0 }
 
+    /// Polling more often than every 5 minutes gets the Claude usage endpoint rate limited.
+    private static let minRefreshSeconds = 300
+
     private var refreshSeconds: Int {
         let saved = defaults.integer(forKey: "refreshSeconds")
-        return saved > 0 ? saved : 900
+        return saved > 0 ? max(saved, Self.minRefreshSeconds) : 900
     }
 
     /// Whether the user chose auto kickoff for this agent, regardless of whether the agent is tracked.
@@ -736,7 +739,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             kickoffMenu.addItem(kickoffItem)
         }
 
-        for minutes in [1, 5, 15, 30, 60] {
+        for minutes in [5, 15, 30, 60] {
             let item = NSMenuItem(title: "\(minutes)분", action: #selector(changeInterval(_:)), keyEquivalent: "")
             item.target = self
             item.tag = minutes * 60
