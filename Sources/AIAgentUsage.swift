@@ -448,11 +448,13 @@ func cliEnvironment(executablePath path: String) -> [String: String] {
 enum KickoffRunner {
     private static let prompt = "Reply with OK only."
 
-    /// Codex has no default: ChatGPT accounts only allow some models, so Codex picks one for the account.
+    /// An empty `codexKickoffModel` lets Codex pick the account's default model.
     static func model(for agent: Agent) -> String? {
         switch agent {
         case .claude: return UserDefaults.standard.string(forKey: "claudeKickoffModel") ?? "haiku"
-        case .codex: return UserDefaults.standard.string(forKey: "codexKickoffModel").flatMap { $0.isEmpty ? nil : $0 }
+        case .codex:
+            let model = UserDefaults.standard.string(forKey: "codexKickoffModel") ?? "gpt-6-luna"
+            return model.isEmpty ? nil : model
         }
     }
 
