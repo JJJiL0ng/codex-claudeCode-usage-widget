@@ -549,6 +549,38 @@ enum PowerManager {
         _ = ProcessRunner.run("/usr/bin/pmset", ["sleepnow"], timeout: 10)
     }
 
+    static let lidAwakeMaxMinutes = 720
+    private static let lidAwakePidFile = "/var/run/ai-agent-usage-lid.pid"
+
+    /// Minutes typed by the user; nil unless a whole number within 1...lidAwakeMaxMinutes.
+    static func lidAwakeMinutes(_ text: String) -> Int? {
+        guard let minutes = Int(text.trimmingCharacters(in: .whitespaces)), (1...lidAwakeMaxMinutes).contains(minutes) else { return nil }
+        return minutes
+    }
+
+    /// Root shell that keeps the Mac awake with the lid closed. The restore timer is started by the same
+    /// password prompt, so it fires even if this app quits. nil minutes restores right away.
+    /// Must stay free of quotes and backslashes: it is embedded in an AppleScript string.
+    static func lidAwakeScript(minutes: Int?) -> String {
+        let cancel = "P=\(lidAwakePidFile); kill $(cat $P 2>/dev/null) 2>/dev/null; rm -f $P; "
+        guard let minutes else { return cancel + "/usr/bin/pmset -a disablesleep 0" }
+        return cancel + "/usr/bin/pmset -a disablesleep 1 || exit 1; "
+            + "(/bin/sleep \(minutes * 60); /usr/bin/pmset -a disablesleep 0; rm -f $P) >/dev/null 2>&1 & echo $! > $P"
+    }
+
+    /// Asks for the admin password every time; false when the user cancels or pmset fails.
+    static func setLidAwake(minutes: Int?) -> Bool {
+        let prompt = minutes == nil ? "덮개를 닫으면 다시 잠들게 합니다." : "덮개를 닫아도 \(minutes!)분 동안 깨어 있게 합니다."
+        let source = "do shell script \"\(lidAwakeScript(minutes: minutes))\" with prompt \"\(prompt)\" with administrator privileges"
+        return ProcessRunner.run("/usr/bin/osascript", ["-e", source], timeout: 300)?.status == 0
+    }
+
+    /// Reads the real setting, so a state left behind by a reboot or another tool still shows up.
+    static func lidSleepDisabled() -> Bool {
+        let output = ProcessRunner.run("/usr/bin/pmset", ["-g"], timeout: 10)?.output ?? ""
+        return output.range(of: #"SleepDisabled\s+1"#, options: .regularExpression) != nil
+    }
+
     static func preventIdleSleep() -> IOPMAssertionID? {
         var id = IOPMAssertionID(0)
         let status = IOPMAssertionCreateWithName(
@@ -638,6 +670,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let menu = NSMenu()
     private let kickoffMenu = NSMenu()
     private let wakeItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let lidItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let lidMenu = NSMenu()
+    private let lidOffItem = NSMenuItem(title: "지금 끄기", action: #selector(stopLidAwake), keyEquivalent: "")
     private let loginItem = NSMenuItem(title: "로그인 시 실행", action: #selector(toggleLogin), keyEquivalent: "")
     private let loginErrorItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var timer: DispatchSourceTimer?
@@ -746,6 +781,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             intervalMenu.addItem(item)
         }
 
+        for minutes in [10, 30, 60, 120] {
+            let item = NSMenuItem(title: durationLabel(minutes), action: #selector(startLidAwake(_:)), keyEquivalent: "")
+            item.target = self
+            item.tag = minutes
+            lidMenu.addItem(item)
+        }
+        lidMenu.addItem(withTitle: "직접 입력…", action: #selector(askLidAwakeMinutes), keyEquivalent: "").target = self
+        lidMenu.addItem(.separator())
+        lidOffItem.target = self
+        lidMenu.addItem(lidOffItem)
+        lidItem.submenu = lidMenu
+        renderLidItem()
+
         loginItem.target = self
         statusItem.menu = menu
         buildMenu()
@@ -778,6 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         kickoffItem.submenu = kickoffMenu
         menu.addItem(kickoffItem)
         menu.addItem(wakeItem)
+        menu.addItem(lidItem)
         menu.addItem(loginItem)
         menu.addItem(loginErrorItem)
         menu.addItem(.separator())
@@ -1003,6 +1052,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wakeItem.isHidden = next == nil || !anyKickoff
     }
 
+    private func renderLidItem() {
+        let active = PowerManager.lidSleepDisabled()
+        let until = Date(timeIntervalSince1970: defaults.double(forKey: "lidAwakeUntil"))
+        lidOffItem.isHidden = !active
+        if !active {
+            lidItem.title = "덮개 닫아도 깨어 있기"
+        } else if until > Date() {
+            lidItem.title = "덮개 닫아도 깨어 있음 · \(Self.resetFormatter.string(from: until))까지"
+            // The root timer restores the setting; this only refreshes the label afterwards.
+            DispatchQueue.main.asyncAfter(deadline: .now() + until.timeIntervalSinceNow + 3) { [weak self] in self?.renderLidItem() }
+        } else {
+            lidItem.title = "⚠ 덮개 닫아도 깨어 있음 · 자동 복구 없음"
+        }
+    }
+
+    private func setLidAwake(minutes: Int?) {
+        // The password prompt blocks until the user answers, so keep it off the main thread.
+        DispatchQueue.global().async { [weak self] in
+            let done = PowerManager.setLidAwake(minutes: minutes)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if done {
+                    let until = minutes.map { Date().addingTimeInterval(TimeInterval($0 * 60)).timeIntervalSince1970 } ?? 0
+                    self.defaults.set(until, forKey: "lidAwakeUntil")
+                }
+                self.renderLidItem()
+            }
+        }
+    }
+
+    @objc private func startLidAwake(_ sender: NSMenuItem) { setLidAwake(minutes: sender.tag) }
+
+    @objc private func stopLidAwake() { setLidAwake(minutes: nil) }
+
+    @objc private func askLidAwakeMinutes() {
+        let alert = NSAlert()
+        alert.messageText = "덮개 닫아도 깨어 있기"
+        alert.informativeText = "몇 분 동안 깨어 있을지 입력하세요 (1~\(PowerManager.lidAwakeMaxMinutes)분)."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 200, height: 24))
+        field.placeholderString = "분"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "시작")
+        alert.addButton(withTitle: "취소")
+        alert.window.initialFirstResponder = field
+        NSApp.activate(ignoringOtherApps: true)
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        guard let minutes = PowerManager.lidAwakeMinutes(field.stringValue) else {
+            NSSound.beep()
+            askLidAwakeMinutes()
+            return
+        }
+        setLidAwake(minutes: minutes)
+    }
+
     @objc private func didWake() {
         let wokeAt = Date()
         let isScheduledWake = scheduledWakes.contains { abs($0.timeIntervalSince(wokeAt)) < 180 }
@@ -1182,8 +1285,16 @@ private func selfTest() -> Bool {
         && KickoffRunner.needsKickoff(UsageWindow(usedPercent: 0, durationMinutes: 300, resetsAt: nil), agent: .claude, now: now)
         && !KickoffRunner.needsKickoff(UsageWindow(usedPercent: 30, durationMinutes: 300, resetsAt: nil), agent: .claude, now: now)
     let pmsetOK = PowerManager.pmsetFormatter.string(from: now).range(of: #"^\d{2}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}$"#, options: .regularExpression) != nil
+    let lidScript = PowerManager.lidAwakeScript(minutes: 10)
+    let lidOK = PowerManager.lidAwakeMinutes(" 45 ") == 45
+        && PowerManager.lidAwakeMinutes("0") == nil
+        && PowerManager.lidAwakeMinutes("721") == nil
+        && PowerManager.lidAwakeMinutes("abc") == nil
+        && lidScript.contains("disablesleep 1") && lidScript.contains("/bin/sleep 600; /usr/bin/pmset -a disablesleep 0")
+        && !PowerManager.lidAwakeScript(minutes: nil).contains("disablesleep 1")
+        && !lidScript.contains("\"") && !lidScript.contains("\\")
     let image = AppDelegate.statusImage([(nil, "98%"), (nil, "91%")])
-    return remainingPercent(window) == 91 && hasLogos && claudeOK && kickoffOK && pmsetOK && image.isTemplate && image.size.width > 0
+    return remainingPercent(window) == 91 && hasLogos && claudeOK && kickoffOK && pmsetOK && lidOK && image.isTemplate && image.size.width > 0
 }
 
 // Writing to a child CLI that already exited must fail with EPIPE instead of killing the app.
